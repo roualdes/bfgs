@@ -16,7 +16,7 @@ using Matrix = Eigen::MatrixXd;
 using Objective = std::function<double(const Vector &)>;
 using Gradient = std::function<Vector(const Vector &)>;
 
-using FG = std::function<std::pair<double, Vector>(const Vector&)>;
+using FG = std::function<void(const Vector&, double&, Vector&)>;
 
 void ExpectVectorNear(const Vector& actual, const Vector& expected, double atol) {
   ASSERT_EQ(actual.size(), expected.size());
@@ -71,8 +71,9 @@ Vector grad_rosenb(const Vector& x) {
   return grad;
 }
 
-std::pair<double, Vector> rosenbrock(const Vector& x) {
-  return std::make_pair(rosenb(x), grad_rosenb(x));
+void rosenbrock(const Vector& x, double& value, Vector& grad) {
+  value = rosenb(x);
+  grad = grad_rosenb(x);
 }
 
 Vector ZakharovStart() {
@@ -110,8 +111,9 @@ Vector grad_zak(const Vector& x) {
     return g;
 }
 
-std::pair<double, Vector> zakharov(const Vector& x) {
-  return std::make_pair(zak(x), grad_zak(x));
+void zakharov(const Vector& x, double& value, Vector& grad) {
+  value = zak(x);
+  grad = grad_zak(x);
 }
 
 struct EntropyFixture {
@@ -168,6 +170,47 @@ void ExpectStrongWolfe(const Vector& x,
   EXPECT_LE(std::abs(derphi_alpha), std::abs(c2 * derphi0) + 1e-12 * scale);
 }
 
+TEST(CachedFGTest, KeepsOnlyLastEvaluation) {
+  int calls = 0;
+  auto fg = [&calls](const Vector& x, double& value, Vector& grad) {
+    ++calls;
+    value = x.squaredNorm();
+    grad = 2.0 * x;
+  };
+  bfgs::CachedFG cfg{fg};
+
+  Vector x(2);
+  x << 1.0, 2.0;
+  Vector y(2);
+  y << 3.0, 4.0;
+
+  double value = 0.0;
+  Vector grad;
+
+  cfg(x, value, grad);
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(cfg.nfev(), 1);
+  EXPECT_EQ(cfg.size(), 1);
+  EXPECT_NEAR(value, 5.0, 0.0);
+  ExpectVectorNear(grad, 2.0 * x, 0.0);
+
+  cfg(x, value, grad);
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(cfg.nfev(), 1);
+
+  cfg(y, value, grad);
+  EXPECT_EQ(calls, 2);
+  EXPECT_EQ(cfg.nfev(), 2);
+  EXPECT_EQ(cfg.size(), 1);
+
+  cfg(x, value, grad);
+  EXPECT_EQ(calls, 3);
+  EXPECT_EQ(cfg.nfev(), 3);
+
+  cfg.clear();
+  EXPECT_EQ(cfg.size(), 0);
+}
+
 
 // Test case github.com/scipy/scipy
 // scipy/scipy/optimize/tests/test_optimize.py
@@ -178,7 +221,10 @@ TEST(BfgsMinimizeTest, EntropyMaximization) {
   EntropyFixture fixture;
   Objective objective = [&fixture](const Vector& x) { return fixture.Function(x); };
   Gradient gradient = [&fixture](const Vector& x) { return fixture.Gradient(x); };
-  FG fg = [&](const Vector& x) { return std::make_pair(objective(x), gradient(x)); };
+  FG fg = [&](const Vector& x, double& value, Vector& grad) {
+    value = objective(x);
+    grad = gradient(x);
+  };
 
   bfgs::BfgsOptions options = {.maxiter_bfgs = 1000, .gtol = 1e-7};
 
@@ -351,7 +397,10 @@ TEST(LineSearchTest, Wolfe1SatisfiesStrongWolfeOnQuadratic) {
     0.5, 2.0;
   Objective f = [A](const Vector& x) { return x.dot(A * x) + 1.0; };
   Gradient grad = [A](const Vector& x) { return (A + A.transpose()) * x; };
-  FG fg = [&, A](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&, A](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector x(2);
@@ -376,7 +425,10 @@ TEST(LineSearchTest, Wolfe2SatisfiesStrongWolfeOnQuadratic) {
     0.5, 2.0;
   Objective f = [A](const Vector& x) { return x.dot(A * x) + 1.0; };
   Gradient grad = [A](const Vector& x) { return (A + A.transpose()) * x; };
-  FG fg = [&, A](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&, A](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector x(2);
@@ -398,7 +450,10 @@ TEST(LineSearchTest, Wolfe2SatisfiesStrongWolfeOnQuadratic) {
 TEST(LineSearchTest, Wolfe2AcceptsBoundaryStepAtAmax) {
   Objective f = [](const Vector& x) { return x.dot(x); };
   Gradient grad = [](const Vector& x) { return 2.0 * x; };
-  FG fg = [&](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector p(2);
@@ -419,7 +474,10 @@ TEST(LineSearchTest, Wolfe2AcceptsBoundaryStepAtAmax) {
 TEST(LineSearchTest, Wolfe2ReturnsNulloptWhenAmaxPrecludesWolfeStep) {
   Objective f = [](const Vector& x) { return x.dot(x); };
   Gradient grad = [](const Vector& x) { return 2.0 * x; };
-  FG fg = [&](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector p(2);
@@ -445,7 +503,10 @@ TEST(LineSearchTest, Wolfe1CurvatureParameterChangeStepLength) {
     g[0] = -1.0 + 0.1 * x[0];
     return g;
   };
-  FG fg = [&](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector x(1);
@@ -478,7 +539,10 @@ TEST(LineSearchTest, Wolfe2CurvatureParameterChangeStepLength) {
     g[0] = -1.0 + 0.1 * x[0];
     return g;
   };
-  FG fg = [&](const Vector& x) { return std::make_pair(f(x), grad(x)); };
+  FG fg = [&](const Vector& x, double& value, Vector& gradient) {
+    value = f(x);
+    gradient = grad(x);
+  };
   bfgs::CachedFG cfg{fg};
 
   Vector x(1);

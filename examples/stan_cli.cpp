@@ -5,7 +5,6 @@
 #include <Eigen/Dense>
 
 #include <string>
-#include <utility>
 
 int main(int argc, char** argv) {
   std::string lib;
@@ -36,13 +35,11 @@ int main(int argc, char** argv) {
   Eigen::Index D = static_cast<long>(model.unconstrained_dimensions());
   std::cout << "Dimensions: " << D << std::endl;;
 
-  auto fg = [&](Eigen::VectorXd q) -> std::pair<double, Eigen::VectorXd>{
-    double ld;
-    Eigen::VectorXd grad = Eigen::VectorXd::Zero(D);
+  auto fg = [&](const Eigen::VectorXd& q, double& ld, Eigen::VectorXd& grad) {
+    grad = Eigen::VectorXd::Zero(D);
     model.logp_grad(q, ld, grad);
     ld = -ld;
     grad = -grad;
-    return {ld, std::move(grad)};
   };
 
   Eigen::VectorXd init = Eigen::VectorXd::Zero(D);

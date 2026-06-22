@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
+
 project(bfgs
   VERSION 0.1.0
   DESCRIPTION "Header-only BFGS implementation"

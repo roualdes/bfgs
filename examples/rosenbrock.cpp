@@ -3,7 +3,6 @@
 #include <Eigen/Dense>
 
 #include <iostream>
-#include <utility>
 
 using Vector = Eigen::VectorXd;
 
@@ -37,9 +36,9 @@ Vector grad_rosen(const Vector& x) {
     return g;
 }
 
-std::pair<double, Vector> fg(const Vector& x) {
-  Vector grad = grad_rosen(x);
-  return {rosen(x), std::move(grad)};
+void fg(const Vector& x, double& value, Vector& grad) {
+  value = rosen(x);
+  grad = grad_rosen(x);
 }
 
 int main() {

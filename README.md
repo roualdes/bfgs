@@ -94,9 +94,10 @@ CMake based builds should be able to depend on the `bfgs` library
 target.
 
 ```cpp
-// return function value and gradient pair
-std::pair<double, Eigen::VectorXd> fg(const Eigen::VectorXd& x) {
-  return {x.squaredNorm(), 2.0 * x};
+// write function value and gradient to output parameters
+void fg(const Eigen::VectorXd& x, double& value, Eigen::VectorXd& grad) {
+  value = x.squaredNorm();
+  grad = 2.0 * x;
 };
 
 Eigen::VectorXd x0(2);
@@ -109,4 +110,3 @@ bfgs::BfgsResult result = bfgs::bfgs(fg, x0, options);
 ## Documentation
 
 All documentation is written Doxygen style within `include/bfgs.hpp`.
->>>>>>> conflict 1 of 1 ends

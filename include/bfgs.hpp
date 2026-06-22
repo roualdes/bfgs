@@ -1,3 +1,5 @@
+#pragma once
+
 #include <Eigen/Dense>
 
 #include <algorithm>
@@ -10,14 +12,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 using Vector = Eigen::VectorXd;
 using Matrix = Eigen::MatrixXd;
-
-using FG = std::function<std::pair<double, Vector>(const Vector&)>;
-using PhiDPhi = std::function<std::pair<double, double>(const double)>;
 
 namespace bfgs {
 
@@ -31,7 +29,7 @@ struct BfgsOptions {
   double c2 = 0.9;
   // hess_inv0 otherwise identity
   std::optional<Matrix> hess_inv0 = std::nullopt;
-  double amin = 1e-8;
+  double amin = 1e-100;
   // amax otherwise ignored
   std::optional<double> amax = std::nullopt;
   // maxiter_bfgs otherwise chosen at runtime
@@ -73,6 +71,13 @@ struct LineSearchResult {
   std::string message;
 };
 
+inline bool has_usable_step(const LineSearchResult& ls) noexcept {
+  return ls.alpha.has_value() &&
+         std::isfinite(*ls.alpha) &&
+         *ls.alpha > 0.0 &&
+         std::isfinite(ls.phi_star);
+}
+
 /**
  * @brief Return the bits associated with input.
  *
@@ -87,42 +92,12 @@ inline std::uint64_t double_bits(double x) noexcept {
 }
 
 /**
- * @brief Combines a hash value into an existing hash seed.
- *
- * Updates @p seed by mixing in @p h using a standard hash-combine formula.
- *
- * @param[in,out] seed Hash seed to update in place.
- * @param[in] h Hash value to combine into @p seed.
- */
-inline void hash_combine(std::size_t& seed, std::size_t h) noexcept {
-  seed ^= h + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
-}
-
-/**
- * @brief Hash an Eigen::VectorXd.
- *
- * @param [in] x Vector to be hashed
- *
- * @return Hash of vector as size_t.
- */
-struct VectorHash {
-  std::size_t operator()(const Vector& x) const noexcept {
-    std::size_t seed = std::hash<Eigen::Index>{}(x.size());
-    for (Eigen::Index i = 0; i < x.size(); ++i) {
-      auto bits = double_bits(x[i]);
-      hash_combine(seed, std::hash<std::uint64_t>{}(bits));
-    }
-    return seed;
-  }
-};
-
-/**
- * @brief Compare to Eigen::Vector hashes.
+ * @brief Compare two Eigen::VectorXd values by bit pattern.
  *
  * @param[in] a First vector
  * @param[in] b Second vector
  *
- * @return A boolean value, true if vector's hashes are equal.
+ * @return A boolean value, true if the vectors are exactly equal.
  */
 struct VectorEqual {
   bool operator()(const Vector& a, const Vector& b) const noexcept {
@@ -140,34 +115,37 @@ struct VectorEqual {
 
 /**
  * @brief A class that caches a function and gradient evaluation based
- * on the hashed input.
+ * on the input point.
  *
- * The cached function should accept an `Eigen::VectorXd` and return
- * `std::pair<double, Eigen::VectorXd>`. When the hash of the input
- * vector matches, the cached value will be returned without
- * re-evaluating the function.
-*/
+ * The cached function should accept an `Eigen::VectorXd`, a `double&`,
+ * and an `Eigen::VectorXd&`, writing the function value and gradient
+ * to the output parameters. When the input vector matches the cached point,
+ * the cached value will be returned without re-evaluating the function.
+ */
+template <typename Function>
 class CachedFG {
 public:
-  using Result = std::pair<double, Vector>;
+  struct Result {
+    double value = std::numeric_limits<double>::quiet_NaN();
+    Vector grad;
+  };
 
   CachedFG() = default;
 
   /**
    * @brief Constructor accepting the function to be cached.
    * @param[in] f Function to be cached, which accepts an
-   * `Eigen::VectorXd` and returns a std::pair<double,
-   * Eigen::VectorXd>.
+   * `Eigen::VectorXd`, a `double&`, and an `Eigen::VectorXd&`.
    */
-  explicit CachedFG(const FG& f)
-    : f_(std::cref(f)), nfev_(0) {}
+  explicit CachedFG(Function& f)
+    : f_(&f), nfev_(0) {}
 
   /**
    * @brief Enables the cached function to be evaluated as a
    * boolean expression.
    */
   explicit operator bool() const noexcept {
-    return f_.has_value();
+    return f_ != nullptr;
   }
 
   /**
@@ -175,29 +153,32 @@ public:
    * seen, otherwise return cached value.
    *
    * @param[in] x Argument of function.
-   * @return Pair of function value and its gradient at argument.
+   * @param[out] value Function value at argument.
+   * @param[out] grad Function gradient at argument.
    */
-  Result operator()(const Vector& x) {
+  void operator()(const Vector& x, double& value, Vector& grad) {
     if (!f_) {
       throw std::bad_function_call{};
     }
 
-    auto it = cache_.find(x);
-    if (it != cache_.end()) {
-      return it->second;
+    if (cached_x_.has_value() && VectorEqual{}(*cached_x_, x)) {
+      value = cached_result_.value;
+      grad = cached_result_.grad;
+      return;
     }
 
-    Result result = f_->get()(x);
-    auto [iit, _] = cache_.emplace(x, std::move(result));
+    (*f_)(x, value, grad);
+    cached_x_ = x;
+    cached_result_ = Result{value, grad};
     ++nfev_;
-    return iit->second;
   }
 
   /**
    * @brief Clear cache.
    */
   void clear() {
-    cache_.clear();
+    cached_x_.reset();
+    cached_result_ = Result{};
   }
 
   /**
@@ -206,7 +187,7 @@ public:
    * @return Size of cache as `size_t`.
    */
   std::size_t size() const {
-    return cache_.size();
+    return cached_x_.has_value() ? 1U : 0U;
   }
 
   /**
@@ -219,14 +200,10 @@ public:
   }
 
 private:
-  std::optional<std::reference_wrapper<const FG>> f_;
-  std::size_t nfev_;
-  std::unordered_map<
-    Vector,
-    Result,
-    VectorHash,
-    VectorEqual
-    > cache_;
+  Function* f_ = nullptr;
+  std::size_t nfev_ = 0;
+  std::optional<Vector> cached_x_;
+  Result cached_result_;
 };
 
 /**
@@ -278,7 +255,7 @@ inline bool same_point(const Vector &a, const Vector &b,
     return false;
   }
   for (Eigen::Index i = 0; i < a.size(); ++i) {
-    if (isclose(a[i], b[i], rtol, atol)) {
+    if (!isclose(a[i], b[i], rtol, atol)) {
       return false;
     }
   }
@@ -410,6 +387,7 @@ inline std::optional<double> quad_min(double a, double fa, double fpa, double b,
  * see github.com/scipy/scipy
  * scipy/scipy/optimize/_linesearch.py::_zoom
  */
+template <typename PhiDPhi>
 LineSearchResult zoom(double a_lo, double a_hi, double phi_lo, double phi_hi,
                       double derphi_lo,
                       PhiDPhi &phi_dphi,
@@ -523,7 +501,8 @@ double initial_alpha(const double phi0, const double old_phi0, const double derp
  *
  * @return LineSearchResult object
  */
-LineSearchResult line_search_wolfe2(CachedFG& fg,
+template <typename CachedFunction>
+LineSearchResult line_search_wolfe2(CachedFunction& fg,
                                     const Vector& xk,
                                     const Vector& pk,
                                     const Vector& gfk,
@@ -535,9 +514,13 @@ LineSearchResult line_search_wolfe2(CachedFG& fg,
     throw std::invalid_argument("line_search_wolfe2: xk and pk must have the same size");
   }
 
-  PhiDPhi phi_dphi = [&](double alpha) -> std::pair<double, double> {
-    auto [value, grad] = fg(xk + alpha * pk);
-    return std::make_pair(value, grad.dot(pk));
+  Vector x_eval(xk.size());
+  Vector grad_eval(xk.size());
+  auto phi_dphi = [&](double alpha) -> std::pair<double, double> {
+    double value = std::numeric_limits<double>::quiet_NaN();
+    x_eval.noalias() = xk + alpha * pk;
+    fg(x_eval, value, grad_eval);
+    return std::make_pair(value, grad_eval.dot(pk));
   };
 
   const double phi0 = old_fval;
@@ -733,7 +716,8 @@ void dcstep(double &stx, double &fx, double &dx,
  *
  * @return LineSearchResult object
  */
-LineSearchResult line_search_wolfe1(CachedFG& fg,
+template <typename CachedFunction>
+LineSearchResult line_search_wolfe1(CachedFunction& fg,
                                     const Vector& xk,
                                     const Vector& pk,
                                     const Vector& gfk,
@@ -742,7 +726,7 @@ LineSearchResult line_search_wolfe1(CachedFG& fg,
                                     const BfgsOptions &options) {
 
   double stpmin = options.amin;
-  double stpmax = options.amax.value_or(50);
+  double stpmax = options.amax.value_or(1e100);
   double ftol = options.c1;
   double gtol = options.c2;
   double xtol = options.xrtol;
@@ -752,9 +736,13 @@ LineSearchResult line_search_wolfe1(CachedFG& fg,
     throw std::invalid_argument("line_search_wolfe2: xk and pk must have the same size");
   }
 
-  PhiDPhi phi_dphi = [&](double alpha) -> std::pair<double, double> {
-    auto [value, grad] = fg(xk + alpha * pk);
-    return std::make_pair(value, grad.dot(pk));
+  Vector x_eval(xk.size());
+  Vector grad_eval(xk.size());
+  auto phi_dphi = [&](double alpha) -> std::pair<double, double> {
+    double value = std::numeric_limits<double>::quiet_NaN();
+    x_eval.noalias() = xk + alpha * pk;
+    fg(x_eval, value, grad_eval);
+    return std::make_pair(value, grad_eval.dot(pk));
   };
 
   double stp = 0.0;
@@ -892,7 +880,8 @@ LineSearchResult line_search_wolfe1(CachedFG& fg,
  * see github.com/scipy/scipy
  * scipy/scipy/optimize/_optimize.py::_line_search_wolfe12
  */
-inline LineSearchResult line_search(CachedFG& fg,
+template <typename CachedFunction>
+inline LineSearchResult line_search(CachedFunction& fg,
                                     const Vector& xk,
                                     const Vector& pk,
                                     const Vector& gfk,
@@ -900,18 +889,19 @@ inline LineSearchResult line_search(CachedFG& fg,
                                     const double old_old_fval,
                                     const BfgsOptions& options) {
   LineSearchResult ls1 = line_search_wolfe1(fg, xk, pk, gfk, old_fval, old_old_fval, options);
-  if (ls1.status == ConvergenceStatus::Success) {
+  if (has_usable_step(ls1)) {
     return ls1;
   }
-  return line_search_wolfe2(fg, xk, pk, gfk, old_fval, old_old_fval, options);
+  LineSearchResult ls2 = line_search_wolfe2(fg, xk, pk, gfk, old_fval, old_old_fval, options);
+  return ls2;
 }
 
 /**
  * @brief Minimize function using BFGS.
  *
- * BFGS using a cached function which accepts an `Eigen::VectorXd` and
- * returns a `std::pair<double, Eigen::VectorXd>` of the function
- * value and its gradient.
+ * BFGS using a cached function which accepts an `Eigen::VectorXd`, a
+ * `double&`, and an `Eigen::VectorXd&`, writing the function value and
+ * gradient to the output parameters.
  *
  * @param[in] fg A function to be minimized and cached using CachedFG.
  * @param[in] x0 An initial value from which the function will be minimized.
@@ -919,7 +909,8 @@ inline LineSearchResult line_search(CachedFG& fg,
  *
  * @return A `BfgsResult` which contains information about the found, or inability to find, a minimum of the input function.
  */
-BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
+template <typename CachedFunction>
+BfgsResult minimize_bfgs(CachedFunction& fg, const Vector &x0,
                          const BfgsOptions &options) {
   if (!fg) {
     throw std::invalid_argument("objective function must be callable");
@@ -941,7 +932,9 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
     Hk = *options.hess_inv0;
   }
 
-  auto [old_fval, gfk] = fg(xk);
+  double old_fval = std::numeric_limits<double>::quiet_NaN();
+  Vector gfk;
+  fg(xk, old_fval, gfk);
   double gnorm = gfk.lpNorm<Eigen::Infinity>();
   double old_old_fval = old_fval + gfk.norm() * 0.5;
 
@@ -956,24 +949,15 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
     }
 
     // A positive definite inverse Hessian should make this a descent
-    // direction. If roundoff or a bad hess_inv0 breaks that property,
-    // fall back to steepest descent for this step.
+    // direction. If that property is lost, stop without discarding Hk so
+    // callers can still inspect the curvature accumulated so far.
     if (gfk.dot(pk) >= 0.0) {
-      Hk = I;
-      pk = -gfk;
-      if (gfk.dot(pk) >= 0.0) {
-        warnflag = 2;
-        break;
-      }
-    }
-
-    LineSearchResult ls = line_search(fg, xk, pk, gfk, old_fval, old_old_fval, options);
-    if (ls.status != ConvergenceStatus::Success) {
       warnflag = 2;
       break;
     }
 
-    if (!ls.alpha.has_value() || !std::isfinite(*ls.alpha)) {
+    LineSearchResult ls = line_search(fg, xk, pk, gfk, old_fval, old_old_fval, options);
+    if (!has_usable_step(ls)) {
       warnflag = 2;
       break;
     }
@@ -987,8 +971,8 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
     old_old_fval = previous_fval;
     xk = xkp1;
 
-    Vector gfkp1 = Vector::Zero(xkp1.size());
-    std::tie(std::ignore, gfkp1) = fg(xkp1);
+    Vector gfkp1;
+    fg(xkp1, old_fval, gfkp1);
     const Vector yk = gfkp1 - gfk;
     gfk = gfkp1;
     ++k;
@@ -1014,9 +998,14 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
       break;
     }
 
-    const Matrix A1 = I - rhok * sk * yk.transpose();
-    const Matrix A2 = I - rhok * yk * sk.transpose();
-    Hk = A1 * Hk * A2 + rhok * sk * sk.transpose();
+    // Equivalent to (I - rho * s * y') H (I - rho * y * s') + rho * s * s',
+    // but avoids forming the dense A1 and A2 matrices.
+    const Vector Hyk = Hk * yk;
+    const double yHy = yk.dot(Hyk);
+    const double ss_coeff = rhok * (rhok * yHy + 1.0);
+    Hk.noalias() += ss_coeff * sk * sk.transpose();
+    Hk.noalias() -= rhok * Hyk * sk.transpose();
+    Hk.noalias() -= rhok * sk * Hyk.transpose();
     Hk = (0.5 * (Hk + Hk.transpose())).eval();
   }
 
@@ -1043,12 +1032,13 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
   return {xk, fval, gfk, Hk, fg.nfev(), k, status, success, msg};
 }
 
-  /**
- * @brief The expected API of BFGS where the function to be minized is
- * wrapped in Cachedfg.
+/**
+ * @brief The expected API of BFGS where the function to be minimized is
+ * wrapped in CachedFG.
  *
- * BFGS which cahces a function which returns a `std::pair<double,
- * Eigen::VectorXd>` of the function value and its gradient.
+ * BFGS which caches a function that accepts an `Eigen::VectorXd`, a
+ * `double&`, and an `Eigen::VectorXd&`, writing the function value and
+ * gradient to the output parameters.
  *
  * @param[in] fg A function to be minimized, which will be cached using CachedFG.
  * @param[in] x0 An initial value from which the function will be minimized.
@@ -1056,7 +1046,8 @@ BfgsResult minimize_bfgs(CachedFG& fg, const Vector &x0,
  *
  * @return A `BfgsResult` which contains information about the found, or inability to find, a minimum of the input function.
  */
-inline BfgsResult bfgs(const FG& fg, const Vector &x0,
+template <typename Function>
+inline BfgsResult bfgs(Function&& fg, const Vector &x0,
                        const BfgsOptions &options = BfgsOptions{}) {
   CachedFG cached_fg{fg};
   return minimize_bfgs(cached_fg, x0, options);
