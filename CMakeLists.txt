@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.11...3.31)
 
 project(bfgs
   VERSION 0.1.0
@@ -38,30 +38,20 @@ endif()
 
 if(NOT TARGET Eigen3::Eigen)
   if(BFGS_FETCH_EIGEN)
-    find_package(Git REQUIRED)
-
-    # where to put Eigen
-    set(EIGEN_SRC_DIR "${CMAKE_BINARY_DIR}/_deps/eigen")
-    set(EIGEN_TAG 5.0)
-    # only clone on first configure
-    if(NOT EXISTS "${EIGEN_SRC_DIR}/Eigen")
-      message(STATUS "Cloning Eigen ${EIGEN_TAG}…")
-      # this is working around an issue with Eigen that may no longer be an issue
-      execute_process(
-        COMMAND ${GIT_EXECUTABLE} clone --branch ${EIGEN_TAG} --depth 1 -- https://gitlab.com/libeigen/eigen.git ${EIGEN_SRC_DIR}
-        RESULT_VARIABLE _git_result
-      )
-      if(NOT _git_result EQUAL 0)
-        message(FATAL_ERROR "Git clone of Eigen failed")
-      endif()
-    endif()
-
-    # now expose it as a pure‐header interface target
-    add_library(Eigen3::Eigen INTERFACE IMPORTED)
-    target_include_directories(Eigen3::Eigen INTERFACE "${EIGEN_SRC_DIR}")
+    FetchContent_Declare(
+      eigen
+      GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
+      GIT_TAG        5.0.0
+      GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(eigen)
   else()
     message(FATAL_ERROR "Eigen3::Eigen not found and BFGS_FETCH_EIGEN is OFF")
   endif()
+endif()
+
+if(NOT TARGET Eigen3::Eigen)
+  message(FATAL_ERROR "Eigen was found or fetched, but target Eigen3::Eigen is not available")
 endif()
 
 ## BridgeStan
@@ -141,24 +131,33 @@ endif()
 
 
 ## Format
-file(GLOB_RECURSE ALL_SOURCE_FILES
-  "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
-)
 
-find_program(CLANG_FORMAT clang-format)
 
-if (CLANG_FORMAT)
-  add_custom_target(
-    format
-    COMMAND ${CLANG_FORMAT}
-      -i
-      -style=file
-      ${ALL_SOURCE_FILES}
-    COMMENT "Running clang-format on source files"
-  )
-else()
-  message(WARNING "clang-format not found. 'format' target will not be available.")
+
+if (BFGS_CLANG_FORMAT)
+  find_program(CLANG_FORMAT clang-format)
+
+  if(CLANG_FORMAT)
+    file(GLOB_RECURSE ALL_SOURCE_FILES
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+    )
+
+    add_custom_target(
+      bfgs_format
+      COMMAND ${CLANG_FORMAT}
+        -i
+        -style=file
+        ${ALL_SOURCE_FILES}
+      COMMENT "Running clang-format on source files"
+    )
+    if(BFGS_TOP_LEVEL AND NOT TARGET format)
+      add_custom_target(format)
+      add_dependencies(format bfgs_format)
+    endif()
+  else()
+    message(WARNING "BFGS_CLANG_FORMAT is ON, but clang-format was not found")
+  endif()
 endif()
