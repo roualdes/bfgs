@@ -11,41 +11,58 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(BFGS_BUILD_EXAMPLES "Build the examples target for the library" ON )
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(BFGS_TOP_LEVEL ON)
+else()
+  set(BFGS_TOP_LEVEL OFF)
+endif()
+
+option(BFGS_BUILD_EXAMPLES "Build the examples target for the library" ${BFGS_TOP_LEVEL})
 option(BFGS_BUILD_STAN_EXAMPLES "Build the Stan examples target for the library" OFF)
 if (BFGS_BUILD_STAN_EXAMPLES)
   option(BFGS_BUILD_STAN "Build Stan example with BridgeStan" ON)
 endif()
 option(BFGS_BUILD_TESTS "Build the test targets for the library" OFF)
+option(BFGS_FETCH_EIGEN "Fetch Eigen with Git if Eigen3::Eigen is not available" ON)
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Werror)
 endif()
 
-## Eigen dependency
-find_package(Git REQUIRED)
+include(FetchContent)
 
-# where to put Eigen
-set(EIGEN_SRC_DIR "${CMAKE_BINARY_DIR}/_deps/eigen")
-set(EIGEN_TAG 5.0)
-# only clone on first configure
-if(NOT EXISTS "${EIGEN_SRC_DIR}/Eigen")
-  message(STATUS "Cloning Eigen ${EIGEN_TAG}…")
-# this is working around an issue with Eigen that may no longer be an issue
-  execute_process(
-    COMMAND ${GIT_EXECUTABLE} clone --branch ${EIGEN_TAG} --depth 1 -- https://gitlab.com/libeigen/eigen.git ${EIGEN_SRC_DIR}
-    RESULT_VARIABLE _git_result
-  )
-  if(NOT _git_result EQUAL 0)
-    message(FATAL_ERROR "Git clone of Eigen failed")
-  endif()
+## Eigen dependency
+if(NOT TARGET Eigen3::Eigen)
+  find_package(Eigen3 CONFIG QUIET)
 endif()
 
-# now expose it as a pure‐header interface target
-add_library(Eigen3::Eigen INTERFACE IMPORTED)
-target_include_directories(Eigen3::Eigen INTERFACE "${EIGEN_SRC_DIR}")
+if(NOT TARGET Eigen3::Eigen)
+  if(BFGS_FETCH_EIGEN)
+    find_package(Git REQUIRED)
 
-include(FetchContent)
+    # where to put Eigen
+    set(EIGEN_SRC_DIR "${CMAKE_BINARY_DIR}/_deps/eigen")
+    set(EIGEN_TAG 5.0)
+    # only clone on first configure
+    if(NOT EXISTS "${EIGEN_SRC_DIR}/Eigen")
+      message(STATUS "Cloning Eigen ${EIGEN_TAG}…")
+      # this is working around an issue with Eigen that may no longer be an issue
+      execute_process(
+        COMMAND ${GIT_EXECUTABLE} clone --branch ${EIGEN_TAG} --depth 1 -- https://gitlab.com/libeigen/eigen.git ${EIGEN_SRC_DIR}
+        RESULT_VARIABLE _git_result
+      )
+      if(NOT _git_result EQUAL 0)
+        message(FATAL_ERROR "Git clone of Eigen failed")
+      endif()
+    endif()
+
+    # now expose it as a pure‐header interface target
+    add_library(Eigen3::Eigen INTERFACE IMPORTED)
+    target_include_directories(Eigen3::Eigen INTERFACE "${EIGEN_SRC_DIR}")
+  else()
+    message(FATAL_ERROR "Eigen3::Eigen not found and BFGS_FETCH_EIGEN is OFF")
+  endif()
+endif()
 
 ## BridgeStan
 if(BFGS_BUILD_STAN_EXAMPLES)
@@ -71,6 +88,8 @@ endif()
 
 ## Make BFGS library
 add_library(bfgs INTERFACE)
+add_library(bfgs::bfgs ALIAS bfgs)
+target_compile_features(bfgs INTERFACE cxx_std_20)
 target_include_directories(bfgs INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>  # for builds
 )

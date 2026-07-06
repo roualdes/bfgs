@@ -42,7 +42,7 @@ licensed](https://opensource.org/license/bsd-3-clause))
 ## Compile
 
 ```bash
-cmake -S . -B build # -DBFGS_BUILD_EXAMPLES=ON by default
+cmake -S . -B build # -DBFGS_BUILD_EXAMPLES=OFF by default
 cmake --build build
 ./build/examples/rosenbrock
 ```
