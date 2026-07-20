@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11...3.31)
+cmake_minimum_required(VERSION 3.14...3.31)
 
 project(bfgs
   VERSION 0.1.0
